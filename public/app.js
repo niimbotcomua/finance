@@ -1577,7 +1577,7 @@ async function renderGroup(groupId) {
       .order('date', { ascending: false })
       .order('id', { ascending: false })),
     runAll(() => supabase.from('settlements')
-      .select('id, from_user, to_user, amount, date, note')
+      .select('id, from_user, to_user, amount, date, note, currency, original_amount')
       .eq('group_id', groupId)
       .order('date', { ascending: false })
       .order('id', { ascending: false })),
@@ -1629,6 +1629,7 @@ async function renderGroup(groupId) {
   }));
   const settlements = settlementRows.map((s) => ({
     id: s.id, fromUser: s.from_user, toUser: s.to_user, amount: Number(s.amount), date: s.date, note: s.note ?? null,
+    currency: s.currency, originalAmount: s.original_amount === null ? null : Number(s.original_amount),
   }));
   const balanceMap = computeBalances(members.map((m) => m.id), expenses, settlements);
   const balances = [...balanceMap].map(([userId, balance]) => ({ userId, balance }));
@@ -1641,7 +1642,13 @@ async function renderGroup(groupId) {
   // Форма витрати: «нова» або редагування вибраної витрати.
   const formSlot = h('div', {});
   const showExpenseForm = (editing = null) => {
-    formSlot.replaceChildren(expenseFormCard(groupId, members, categories, rates, reload, editing, () => showExpenseForm(), group.expense_currency));
+    // «Витрата / Поповнення» — дві вкладки однієї картки; під час редагування витрати вкладок немає.
+    const kind = editing || members.length < 2 ? 'expense' : groupUi.formKind;
+    const tabs = !editing && members.length > 1 ? kindTabs(kind, (next) => { groupUi.formKind = next; showExpenseForm(); }) : null;
+    const defaultTo = suggestedTransfers.find((t) => t.from === currentUser.id)?.to;
+    formSlot.replaceChildren(kind === 'give'
+      ? giveMoneyCard(groupId, members, rates, balanceMap, defaultTo, group.expense_currency, reload, tabs)
+      : expenseFormCard(groupId, members, categories, rates, reload, editing, () => showExpenseForm(), group.expense_currency, tabs));
     if (editing) {
       formSlot.scrollIntoView({ behavior: 'smooth', block: 'start' });
       formSlot.querySelector('input[name=description]').focus({ preventScroll: true });
@@ -1657,7 +1664,6 @@ async function renderGroup(groupId) {
       count: suggestedTransfers.length,
       render: () => transfersCard(groupId, suggestedTransfers, nameOf, reload),
     },
-    settle: { label: '💸 Повернення боргу', render: () => settlementFormCard(groupId, members, reload) },
     members: { label: '👥 Учасники', count: members.length, muted: true, render: () => membersCard(group, members, reload) },
     rates: { label: '💱 Курси валют', count: rates.size, muted: true, render: () => ratesCard(group, rateRows, reload) },
     analytics: { label: '📊 Аналітика', render: () => analyticsCard(expenses, members, categoryOf) },
@@ -1697,7 +1703,7 @@ async function renderGroup(groupId) {
       }, '✕'),
     )] : []));
   };
-  if (groupUi.groupId !== groupId) Object.assign(groupUi, { groupId, panel: null, period: 'all', inviteOpen: false, openExpenses: new Set(), expenseFilter: newExpenseFilter() });
+  if (groupUi.groupId !== groupId) Object.assign(groupUi, { groupId, panel: null, formKind: 'expense', allTransfers: false, period: 'all', inviteOpen: false, openExpenses: new Set(), expenseFilter: newExpenseFilter() });
   renderPanels();
 
   // Архів: коли всі розрахувалися, групу можна сховати (лише для себе).
@@ -1728,11 +1734,13 @@ async function renderGroup(groupId) {
     archiveBar,
     panels,
     h('div', { class: 'grid' },
-      balancesCard(balances, profileOf),
+      h('div', { class: 'grid-col' },
+        balancesCard(balances, profileOf),
+        settlementsCard(settlements, nameOf, reload),
+      ),
       h('div', {}, formSlot),
     ),
     expensesCard(groupId, expenses, profileOf, reload, showExpenseForm, members),
-    settlementsCard(groupId, settlements, nameOf, reload),
   );
 }
 
@@ -1933,14 +1941,14 @@ function reportCard(group, members, expenses, settlements, categoryOf) {
     h('details', { class: 'report-help' },
       h('summary', {}, 'Що всередині та як відкрити в Google Таблицях'),
       h('p', { class: 'sub' }, 'Excel: «Підсумок», «Витрати» (дата, опис, тег, хто платив, сума, валюта й курс, витрата кожного), '
-        + '«Повернення боргів», «По тегах». PDF — те саме на аркушах A4.'),
+        + '«Поповнення», «По тегах». PDF — те саме на аркушах A4.'),
       h('p', { class: 'sub' }, 'Google Таблиці: sheets.new → «Файл» → «Імпортувати» → «Завантажити» й виберіть файл Excel.')),
   );
 }
 
 // Стан сторінки групи, що переживає перемальовування (відкрита панель, період аналітики, блок запрошення).
 const newExpenseFilter = () => ({ query: '', period: 'all', from: '', to: '', categoryId: '', payerId: '', onlyMine: false, open: false });
-const groupUi = { groupId: null, panel: null, period: 'all', inviteOpen: false, openExpenses: new Set(), expenseFilter: newExpenseFilter() };
+const groupUi = { groupId: null, panel: null, formKind: 'expense', allTransfers: false, period: 'all', inviteOpen: false, openExpenses: new Set(), expenseFilter: newExpenseFilter() };
 
 /** Кнопка «☰» з випадаючим списком блоків групи. onPick(key) відкриває/закриває блок. */
 function groupMenu(defs, onPick) {
@@ -2074,8 +2082,8 @@ function describeChange(entry, nameOf, categoryOf) {
   const money = (v) => formatMoney(Number(v));
   const tag = (id) => (id ? (categoryOf(id) ? categoryLabel(categoryOf(id)) : 'видалений тег') : 'без тегу');
   const sharesText = (shares = []) => shares.map((x) => `${nameOf(x.user_id)} ${money(x.amount)}`).join(', ') || '—';
-  if (entry.action === 'settled') return [`записав(ла) повернення боргу: ${nameOf(n.from_user)} → ${nameOf(n.to_user)} — ${money(n.amount)}`];
-  if (entry.action === 'unsettled') return [`скасував(ла) повернення боргу: ${nameOf(o.from_user)} → ${nameOf(o.to_user)} — ${money(o.amount)}`];
+  if (entry.action === 'settled') return [`записав(ла) поповнення: ${nameOf(n.from_user)} → ${nameOf(n.to_user)} — ${money(n.amount)}`];
+  if (entry.action === 'unsettled') return [`скасував(ла) поповнення: ${nameOf(o.from_user)} → ${nameOf(o.to_user)} — ${money(o.amount)}`];
   if (entry.action === 'created') return [`додав(ла) «${n.description}» — ${money(n.amount)}`];
   if (entry.action === 'deleted') return [`видалив(ла) «${o.description}» — ${money(o.amount)}`];
   const changes = [];
@@ -2091,11 +2099,11 @@ function describeChange(entry, nameOf, categoryOf) {
 
 function historyCard(history, nameOf, categoryOf) {
   const when = (ts) => new Date(ts).toLocaleString('uk-UA', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-  const icons = { created: '➕', updated: '✎', deleted: '🗑', settled: '💸', unsettled: '↩' };
+  const icons = { created: '➕', updated: '✎', deleted: '🗑', settled: '💵', unsettled: '↩' };
   return h('div', { class: 'card' },
     h('h2', {}, 'Історія змін'),
     history.length === 0
-      ? h('p', { class: 'empty' }, 'Змін ще немає. Тут з\'являтимуться додавання, редагування та видалення витрат і повернення боргів.')
+      ? h('p', { class: 'empty' }, 'Змін ще немає. Тут з\'являтимуться додавання, редагування та видалення витрат і поповнень.')
       : h('ul', { class: 'list history' }, history.map((entry) => {
         const [headline, ...details] = describeChange(entry, nameOf, categoryOf);
         return h('li', {},
@@ -2369,15 +2377,15 @@ function transfersCard(groupId, transfers, nameOf, reload) {
               ' ', h('span', { class: 'amount' }, formatMoney(t.amount))),
             h('button', {
               class: 'secondary',
-              title: 'Записати, що борг повернено',
+              title: 'Записати, що гроші передано',
               onClick: async (e) => {
-                if (!confirm(`Записати повернення боргу: ${nameOf(t.from)} → ${nameOf(t.to)}, ${formatMoney(t.amount)}?`)) return;
+                if (!confirm(`Записати, що гроші передано: ${nameOf(t.from)} → ${nameOf(t.to)}, ${formatMoney(t.amount)}?`)) return;
                 e.target.disabled = true;
                 try {
                   await run(supabase.from('settlements').insert({
                     group_id: groupId, from_user: t.from, to_user: t.to, amount: t.amount,
                   }));
-                  toast('Розрахунок записано');
+                  toast('Поповнення записано');
                   reload();
                 } catch (err) {
                   toast(err.message);
@@ -2743,7 +2751,7 @@ function noteField(initial = '') {
   return h('div', { class: 'note-wrap' }, toggle, box);
 }
 
-function expenseFormCard(groupId, members, categories, rates, reload, editing = null, onCancel = null, defaultCurrency = null) {
+function expenseFormCard(groupId, members, categories, rates, reload, editing = null, onCancel = null, defaultCurrency = null, tabs = null) {
   const error = h('div', { class: 'error' });
 
   // Валюта витрати: основна або будь-яка з курсом у налаштуваннях групи.
@@ -2859,29 +2867,26 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
   });
   const receipt = receiptField(editing?.photoUrls ?? []);
 
-  // «Борг»: хто дав гроші і хто йому винен — записується як витрата, де вся сума на тому, хто винен.
-  const startDebt = Boolean(editing && isDebtExpense(editing));
-  const kindSwitch = h('div', { class: 'split-switch kind-switch', role: 'radiogroup', 'aria-label': 'Що записуємо' },
-    [['expense', 'Витрата'], ['debt', 'Борг']].map(([value, label]) =>
-      h('label', {}, h('input', { type: 'radio', name: 'kind', value, checked: (value === 'debt') === startDebt }), label)),
-  );
-  const isDebt = () => kindSwitch.querySelector('input:checked').value === 'debt';
-  const debtorDefault = editing && startDebt ? editing.shares[0].userId
-    : (members.find((m) => m.id !== currentUser.id) ?? members[0])?.id;
-  const debtorField = h('div', { class: 'field' },
+  // Старі записи «Борг» (вся сума на одному, хто винен) можна редагувати; нові записують через «Поповнення».
+  const isDebt = Boolean(editing && isDebtExpense(editing));
+  const debtorField = h('div', { class: 'field', hidden: !isDebt },
     h('span', { class: 'field-label' }, 'Хто винен'),
     h('div', { class: 'checks pick' },
       members.map((m) =>
         h('label', {}, h('input', {
-          type: 'radio', name: 'debtor', value: String(m.id), checked: m.id === debtorDefault,
+          type: 'radio', name: 'debtor', value: String(m.id), checked: isDebt && m.id === editing.shares[0].userId,
         }), avatar(m, 'xs'), memberName(m)),
       ),
     ),
   );
-  const payerLabel = h('span', { class: 'field-label' }, 'Хто платив');
-  const splitField = h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Як ділити'), splitType);
-  const title = h('h2', {});
-  const submitButton = h('button', { type: 'submit' });
+  const payerLabel = h('span', { class: 'field-label' }, isDebt ? 'Хто дав гроші' : 'Хто платив');
+  const splitField = h('div', { class: 'field', hidden: isDebt }, h('span', { class: 'field-label' }, 'Як ділити'), splitType);
+  const title = h('h2', {}, editing ? `Редагування: «${editing.description}»` : 'Нова витрата');
+  const submitButton = h('button', { type: 'submit' }, editing ? 'Зберегти зміни' : 'Додати витрату');
+  if (isDebt) {
+    equalBox.hidden = true;
+    exactBox.hidden = true;
+  }
 
   const form = h('form', {},
     receipt.el,
@@ -2919,22 +2924,7 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
       )
       : submitButton,
   );
-  if (members.length > 1) form.prepend(kindSwitch);
   if (editing) updateShares();
-
-  function updateKind() {
-    const debt = isDebt();
-    debtorField.hidden = !debt;
-    splitField.hidden = debt;
-    equalBox.hidden = debt || splitValue() !== 'equal';
-    exactBox.hidden = debt || splitValue() !== 'exact';
-    payerLabel.textContent = debt ? 'Хто дав гроші' : 'Хто платив';
-    descriptionInput.placeholder = debt ? 'Напр. «Позичив на таксі»' : 'Напр. «Продукти»';
-    title.textContent = editing ? `Редагування: «${editing.description}»` : debt ? 'Новий борг' : 'Нова витрата';
-    submitButton.textContent = editing ? 'Зберегти зміни' : debt ? 'Записати борг' : 'Додати витрату';
-  }
-  kindSwitch.addEventListener('change', updateKind);
-  updateKind();
 
   form.addEventListener('submit', submitHandler(form, error, async (data) => {
     const original = parseMoney(data.get('amount'));
@@ -2944,7 +2934,7 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
     const amount = convertAmount(original, rate); // в основній валюті
 
     let shares;
-    if (isDebt()) {
+    if (isDebt) {
       const debtor = String(data.get('debtor') ?? '');
       if (!debtor) throw new Error('Оберіть, хто винен');
       if (debtor === String(data.get('paidBy'))) throw new Error('Той, хто дав гроші, і той, хто винен, мають бути різними людьми');
@@ -2998,54 +2988,125 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
     try {
       if (uploadError) throw uploadError;
       await saveReceipt(groupId, expenseId, receipt.state);
-      toast(editing ? 'Зміни збережено' : isDebt() ? 'Борг записано' : 'Витрату додано');
+      toast(editing ? 'Зміни збережено' : 'Витрату додано');
     } catch (err) {
       toast(`Витрату збережено, але фото квитанції — ні: ${err.message}`);
     }
     reload();
   }));
 
-  return h('div', { class: editing ? 'card editing' : 'card' }, title, form);
+  return h('div', { class: editing ? 'card editing' : 'card' }, tabs, title, form);
 }
 
-function settlementFormCard(groupId, members, reload) {
+/** Вкладки форми: «Витрата» або «Поповнення». */
+function kindTabs(kind, onChange) {
+  const tabs = h('div', { class: 'split-switch kind-switch', role: 'radiogroup', 'aria-label': 'Що записуємо' },
+    [['expense', 'Витрата'], ['give', 'Поповнення']].map(([value, label]) =>
+      h('label', {}, h('input', { type: 'radio', name: 'kind', value, checked: value === kind }), label)),
+  );
+  tabs.addEventListener('change', (e) => onChange(e.target.value));
+  return tabs;
+}
+
+/**
+ * «Поповнення»: один учасник дав гроші іншому — наперед, у борг чи повернув борг (для балансу це одне й те саме).
+ * Обов'язкова лише сума: «хто» і «кому» вже вибрано, дата — сьогодні. defaultTo — кому поточний користувач винен.
+ */
+function giveMoneyCard(groupId, members, rates, balanceMap, defaultTo, defaultCurrency, reload, tabs) {
   const error = h('div', { class: 'error' });
-  const others = members.filter((m) => m.id !== currentUser.id);
-  const memberOptions = (selectedId) =>
-    members.map((m) => h('option', { value: String(m.id), selected: m.id === selectedId }, m.name));
+  let from = currentUser.id;
+  let to = defaultTo ?? members.find((m) => m.id !== from).id;
+
+  const currencies = [baseCurrency, ...rates.keys()];
+  const initialCurrency = currencies.includes(defaultCurrency) ? defaultCurrency : baseCurrency;
+  const rateFor = (code) => (code === baseCurrency ? 1 : rates.get(code));
+  const currencySelect = h('select', { name: 'currency', 'aria-label': 'Валюта', hidden: currencies.length === 1 },
+    currencies.map((code) => h('option', { value: code, selected: code === initialCurrency }, currencyLabel(code))));
+  const amountInput = h('input', { name: 'amount', required: true, inputMode: 'decimal', placeholder: '0,00', autocomplete: 'off' });
+  const convertHint = h('div', { class: 'sub convert-hint' });
+  const preview = h('div', { class: 'give-preview', 'aria-live': 'polite' });
+
+  const people = (name, selected, list) => list.map((m) =>
+    h('label', {}, h('input', { type: 'radio', name, value: String(m.id), checked: m.id === selected }), avatar(m, 'xs'), memberName(m)));
+  const fromBox = h('div', { class: 'checks pick', role: 'radiogroup', 'aria-label': 'Хто дав гроші' }, people('fromUser', from, members));
+  const toBox = h('div', { class: 'checks pick', role: 'radiogroup', 'aria-label': 'Хто отримав' });
+  // Серед отримувачів немає того, хто дає: вибрати двічі одну людину неможливо.
+  const drawTo = () => toBox.replaceChildren(...people('toUser', to, members.filter((m) => m.id !== from)));
+
+  function update() {
+    const code = currencySelect.value;
+    const original = parseMoney(amountInput.value);
+    const rate = rateFor(code);
+    const amount = original ? convertAmount(original, rate) : 0;
+    convertHint.hidden = code === baseCurrency;
+    convertHint.textContent = `${amount ? `≈ ${formatMoney(amount)} · ` : ''}1 ${currencySymbol(code)} = ${formatRate(rate)} ${currencySymbol(baseCurrency)}`;
+    preview.hidden = !amount;
+    if (!amount) return;
+    const signed = (v) => h('span', { class: `amount ${v > 0 ? 'pos' : v < 0 ? 'neg' : 'sub'}` }, v > 0 ? `+${formatMoney(v)}` : formatMoney(v));
+    const line = (id, change) => {
+      const before = balanceMap.get(id) ?? 0;
+      return h('li', {}, h('span', {}, members.find((m) => m.id === id).name), h('span', {}, signed(before), ' → ', signed(before + change)));
+    };
+    preview.replaceChildren(h('strong', {}, 'Баланси після запису'), h('ul', {}, line(from, amount), line(to, -amount)));
+  }
+  fromBox.addEventListener('change', (e) => {
+    const previous = from;
+    from = members.find((m) => String(m.id) === e.target.value).id;
+    if (to === from) to = previous; // міняємо місцями
+    drawTo();
+    update();
+  });
+  toBox.addEventListener('change', (e) => {
+    to = members.find((m) => String(m.id) === e.target.value).id;
+    update();
+  });
+  amountInput.addEventListener('input', update);
+  currencySelect.addEventListener('change', update);
+  drawTo();
+  update();
+
+  // Дата й коментар потрібні рідко — сховані за посиланням.
+  const extra = h('div', { hidden: true },
+    h('label', {}, 'Дата', h('input', { name: 'date', type: 'date', value: today() })),
+    h('label', { class: 'note-field' }, 'Коментар', h('textarea', { name: 'note', rows: 2, maxLength: 500, placeholder: 'Напр. «На готель»' })),
+  );
+  const extraToggle = h('button', {
+    type: 'button', class: 'link note-toggle',
+    onClick: () => { extraToggle.hidden = true; extra.hidden = false; },
+  }, '💬 Додати коментар або іншу дату');
 
   const form = h('form', {},
-    h('div', { class: 'row' },
-      h('label', {}, 'Хто віддав', h('select', { name: 'fromUser' }, memberOptions(currentUser.id))),
-      h('label', {}, 'Кому', h('select', { name: 'toUser' }, memberOptions(others[0]?.id))),
-    ),
-    h('div', { class: 'row' },
-      h('label', {}, `Сума, ${currencySymbol(baseCurrency)}`, h('input', { name: 'amount', required: true, inputMode: 'decimal', placeholder: '0,00' })),
-      h('label', {}, 'Дата', h('input', { name: 'date', type: 'date', value: today() })),
-    ),
-    noteField(),
+    h('label', {}, 'Сума', h('div', { class: 'amount-field' }, amountInput, currencySelect), convertHint),
+    h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Хто дав гроші'), fromBox),
+    h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Хто отримав'), toBox),
+    preview,
+    h('div', { class: 'note-wrap' }, extraToggle, extra),
     error,
-    h('button', { type: 'submit' }, 'Записати переказ'),
+    h('button', { type: 'submit' }, 'Записати поповнення'),
   );
   form.addEventListener('submit', submitHandler(form, error, async (data) => {
-    const amount = parseMoney(data.get('amount'));
-    if (!amount) throw new Error('Вкажіть коректну суму');
-    const fromUser = String(data.get('fromUser'));
-    const toUser = String(data.get('toUser'));
-    if (fromUser === toUser) throw new Error('Оберіть двох різних учасників');
+    const original = parseMoney(data.get('amount'));
+    if (!original) throw new Error('Вкажіть коректну суму, напр. 150 або 99,90');
+    const code = currencySelect.value;
     await run(supabase.from('settlements').insert({
       group_id: groupId,
-      from_user: fromUser,
-      to_user: toUser,
-      amount,
+      from_user: from,
+      to_user: to,
+      amount: convertAmount(original, rateFor(code)),
       date: data.get('date') || today(),
       note: String(data.get('note') ?? '').trim() || null,
+      ...(code === baseCurrency ? {} : { currency: code, original_amount: original }),
     }));
-    toast('Переказ записано');
+    groupUi.formKind = 'expense';
+    toast('Поповнення записано');
     reload();
   }));
 
-  return h('div', { class: 'card' }, h('h2', {}, 'Повернення боргу'), form);
+  return h('div', { class: 'card' },
+    tabs,
+    h('h2', {}, 'Нове поповнення'),
+    h('p', { class: 'sub' }, 'Один учасник дав гроші іншому: наперед чи щоб повернути борг.'),
+    form);
 }
 
 /** Пігулка «аватар + ім'я (+ сума)» — як у формі витрати. */
@@ -3254,34 +3315,42 @@ function expensesCard(groupId, allExpenses, profileOf, reload, onEdit, members =
   return card;
 }
 
-function settlementsCard(groupId, settlements, nameOf, reload) {
+/** Поповнення — під балансами; спершу кілька останніх записів. */
+const RECENT_TRANSFERS = 3;
+function settlementsCard(settlements, nameOf, reload) {
   if (settlements.length === 0) return null;
-  return h('div', { class: 'card' },
-    h('h2', {}, 'Перекази'),
-    h('ul', { class: 'list' },
-      settlements.map((s) =>
-        h('li', {},
-          h('div', {},
-            h('div', {}, `${nameOf(s.fromUser)} → ${nameOf(s.toUser)}`),
-            h('div', { class: 'sub' }, formatDate(s.date)),
-            s.note ? h('div', { class: 'note-text' }, `💬 ${s.note}`) : null,
-          ),
-          h('div', { class: 'actions' },
-            h('span', { class: 'amount' }, formatMoney(s.amount)),
-            h('button', {
-              class: 'link',
-              title: 'Скасувати переказ',
-              onClick: async () => {
-                if (!confirm('Скасувати цей переказ?')) return;
-                await run(supabase.from('settlements').delete().eq('id', s.id)).catch((err) => toast(err.message));
-                reload();
-              },
-            }, '✕'),
-          ),
-        ),
-      ),
+  const row = (s) => h('li', {},
+    h('div', {},
+      h('div', {}, `${nameOf(s.fromUser)} → ${nameOf(s.toUser)}`),
+      h('div', { class: 'sub' }, formatDate(s.date), s.currency ? ` · ${formatMoney(s.originalAmount, s.currency)}` : null),
+      s.note ? h('div', { class: 'note-text' }, `💬 ${s.note}`) : null,
+    ),
+    h('div', { class: 'actions' },
+      h('span', { class: 'amount' }, formatMoney(s.amount)),
+      h('button', {
+        class: 'link',
+        title: 'Скасувати запис',
+        'aria-label': 'Скасувати запис',
+        onClick: async () => {
+          if (!confirm(`Скасувати запис: ${nameOf(s.fromUser)} → ${nameOf(s.toUser)}, ${formatMoney(s.amount)}?`)) return;
+          await run(supabase.from('settlements').delete().eq('id', s.id)).catch((err) => toast(err.message));
+          reload();
+        },
+      }, '✕'),
     ),
   );
+  const list = h('ul', { class: 'list' });
+  const more = h('button', {
+    type: 'button', class: 'link',
+    onClick: () => { groupUi.allTransfers = true; draw(); },
+  }, `Показати всі (${settlements.length})`);
+  const draw = () => {
+    const all = groupUi.allTransfers || settlements.length <= RECENT_TRANSFERS;
+    list.replaceChildren(...(all ? settlements : settlements.slice(0, RECENT_TRANSFERS)).map(row));
+    more.hidden = all;
+  };
+  draw();
+  return h('div', { class: 'card' }, h('h2', {}, 'Поповнення'), list, more);
 }
 
 // ---------- Маршрутизація ----------

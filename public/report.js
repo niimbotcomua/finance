@@ -54,7 +54,7 @@ export function buildReport(data) {
           { label: 'Витрат', value: summary.count },
           { label: `Загальна сума, ${group.currency}`, value: money(summary.total), type: 'money' },
           { label: `Середній чек, ${group.currency}`, value: money(summary.average), type: 'money' },
-          { label: `Повернень боргу, ${group.currency}`, value: money(settlements.reduce((s, x) => s + x.amount, 0)), type: 'money' },
+          { label: `Поповнень, ${group.currency}`, value: money(settlements.reduce((s, x) => s + x.amount, 0)), type: 'money' },
         ],
       },
       {
@@ -77,7 +77,7 @@ export function buildReport(data) {
       },
       {
         title: 'Хто кому винен зараз',
-        columns: [col('Хто', 'from', 'text', 22), col('Кому', 'to', 'text', 22), col(`Сума, ${group.currency}`, 'amount', 'money', 16)],
+        columns: [col('Хто', 'from', 'text', 22), col('Хто отримав', 'to', 'text', 22), col(`Сума, ${group.currency}`, 'amount', 'money', 16)],
         rows: debts.length > 0
           ? debts.map((t) => ({ from: nameOf(t.from), to: nameOf(t.to), amount: money(t.amount) }))
           : [{ from: 'Усі розрахувалися', to: '', amount: null }],
@@ -118,9 +118,9 @@ export function buildReport(data) {
   };
 
   const settlementsSheet = {
-    name: 'Повернення боргів',
+    name: 'Поповнення',
     blocks: [{
-      columns: [col('Дата', 'date', 'date', 12), col('Хто віддав', 'from', 'text', 22), col('Кому', 'to', 'text', 22), col(`Сума, ${group.currency}`, 'amount', 'money', 16)],
+      columns: [col('Дата', 'date', 'date', 12), col('Хто дав', 'from', 'text', 22), col('Хто отримав', 'to', 'text', 22), col(`Сума, ${group.currency}`, 'amount', 'money', 16)],
       rows: settlements.map((s) => ({ date: s.date, from: nameOf(s.fromUser), to: nameOf(s.toUser), amount: money(s.amount) })),
     }],
   };
@@ -247,7 +247,7 @@ export function buildPdfDoc(report) {
   const sheet = (name) => report.sheets.find((s) => s.name === name);
   const [info, people, debts] = sheet('Підсумок').blocks;
   const expenses = sheet('Витрати').blocks[0];
-  const settlements = sheet('Повернення боргів').blocks[0];
+  const settlements = sheet('Поповнення').blocks[0];
   const tags = sheet('По тегах').blocks[0];
 
   // Частки учасників — одним стовпчиком «Анна 50,00 · Богдан 50,00», щоб таблиця вмістилась на A4.
@@ -309,7 +309,7 @@ export function buildPdfDoc(report) {
           widths: [16, 46, '*', 62, 70, 110],
           totals: { what: 'Разом', amountText: pdfMoney(expenses.totals.amount) },
         }),
-      section(`Повернення боргів (${settlements.rows.length})`),
+      section(`Поповнення (${settlements.rows.length})`),
       settlements.rows.length === 0
         ? { text: 'Повернень за цей період немає.', style: 'sub' }
         : pdfTable(settlements.columns, settlements.rows, { widths: [60, '*', '*', 80] }),
