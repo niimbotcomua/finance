@@ -13,17 +13,22 @@ export function splitEqually(amount, userIds) {
 }
 
 /**
- * Автопідрахунок залишку для розподілу «точними сумами».
- * entries: [{ value: копійки | null, manual: true — ввів сам користувач }].
- * Залишок (сума мінус введені вручну частки) отримує останнє поле, яке користувач не чіпав.
- * Повертає { index, value } (value = null, якщо залишку немає або він від'ємний) або null, якщо всі поля введено вручну.
+ * Розподіл «точними сумами»: залишок завжди підставляється в одне з полів, тож сума сходиться.
+ * values  — частки в копійках (null — порожньо); touched — номери полів, які заповнив користувач, від найдавнішого;
+ * active  — поле, у якому зараз пишуть (його не змінюємо), або null, якщо змінили загальну суму.
+ * Залишок отримує останнє поле, якого не чіпали; якщо чіпали всі — те, що редагували найдавніше.
+ * Повертає { values, touched, auto }: auto — номер поля із залишком (його значення null, якщо залишку немає) або null.
  */
-export function remainderShare(amount, entries) {
-  const index = entries.findLastIndex((e) => !e.manual);
-  if (index === -1) return null;
-  if (amount === null) return { index, value: null };
-  const rest = amount - entries.reduce((sum, e) => sum + (e.manual ? e.value ?? 0 : 0), 0);
-  return { index, value: rest > 0 ? rest : null };
+export function distributeRemainder(amount, values, touched, active = null) {
+  const next = values.map((v, i) => (touched.includes(i) ? v : null));
+  if (amount === null || touched.length === 0) return { values: next, touched, auto: null };
+  const free = values.findLastIndex((_, i) => i !== active && !touched.includes(i));
+  const auto = free !== -1 ? free : touched.find((i) => i !== active) ?? null;
+  if (auto === null) return { values: next, touched, auto };
+  next[auto] = null;
+  const rest = amount - next.reduce((sum, v) => sum + (v ?? 0), 0);
+  next[auto] = rest > 0 ? rest : null;
+  return { values: next, touched: touched.filter((i) => i !== auto), auto };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeBalances, remainderShare, simplifyDebts, splitEqually } from '../public/balances.js';
+import { computeBalances, distributeRemainder, simplifyDebts, splitEqually } from '../public/balances.js';
 
 test('splitEqually розподіляє залишок копійок між першими учасниками', () => {
   assert.deepEqual(splitEqually(1000, [1, 2, 3]), [
@@ -14,18 +14,50 @@ test('splitEqually розподіляє залишок копійок між п�
   );
 });
 
-test('remainderShare віддає залишок останньому незаповненому учаснику', () => {
-  const auto = { value: null, manual: false };
-  // Двоє: ввели 20 → другому 30.
-  assert.deepEqual(remainderShare(5000, [{ value: 2000, manual: true }, auto]), { index: 1, value: 3000 });
-  // Троє: ввели першого → залишок останньому; ввели й останнього → залишок середньому.
-  assert.deepEqual(remainderShare(5000, [{ value: 2000, manual: true }, auto, auto]), { index: 2, value: 3000 });
-  assert.deepEqual(remainderShare(5000, [{ value: 2000, manual: true }, auto, { value: 1000, manual: true }]), { index: 1, value: 2000 });
-  // Перебір або вже все розподілено — поле порожнє; усі введено вручну — нічого не робимо.
-  assert.deepEqual(remainderShare(5000, [{ value: 6000, manual: true }, auto]), { index: 1, value: null });
-  assert.deepEqual(remainderShare(5000, [{ value: 5000, manual: true }, auto]), { index: 1, value: null });
-  assert.deepEqual(remainderShare(null, [auto, auto]), { index: 1, value: null });
-  assert.equal(remainderShare(5000, [{ value: 5000, manual: true }]), null);
+test('distributeRemainder: залишок в іншому полі, в обидва боки', () => {
+  const run = (...args) => { const r = distributeRemainder(...args); return [r.values, r.touched, r.auto]; };
+  // Двоє: змінили першого → перерахувався другий; змінили другого → перерахувався перший; і знову назад.
+  assert.deepEqual(run(23400, [100, null], [0], 0), [[100, 23300], [0], 1]);
+  assert.deepEqual(run(23400, [100, 5000], [0, 1], 1), [[18400, 5000], [1], 0]);
+  assert.deepEqual(run(23400, [200, 5000], [1, 0], 0), [[200, 23200], [0], 1]);
+  // Очистили поле — усе на іншому, саме поле лишається порожнім.
+  assert.deepEqual(run(23400, [100, null], [0, 1], 1), [[23400, null], [1], 0]);
+  // Змінили загальну суму — введене лишається, змінюється залишок.
+  assert.deepEqual(run(30000, [100, 23300], [0], null), [[100, 29900], [0], 1]);
+  // Більше за суму або рівно вся сума — в іншому полі порожньо.
+  assert.deepEqual(run(23400, [30000, 100], [1, 0], 0), [[30000, null], [0], 1]);
+  assert.deepEqual(run(23400, [23400, 100], [1, 0], 0), [[23400, null], [0], 1]);
+  // Троє: останнє незаймане; коли заповнено всі — те, що редагували найдавніше.
+  assert.deepEqual(run(30000, [10000, null, null], [0], 0), [[10000, null, 20000], [0], 2]);
+  assert.deepEqual(run(30000, [10000, 5000, 20000], [0, 1], 1), [[10000, 5000, 15000], [0, 1], 2]);
+  assert.deepEqual(run(30000, [10000, 5000, 7000], [0, 1, 2], 2), [[18000, 5000, 7000], [1, 2], 0]);
+  // Немає суми, нічого не введено або учасник один — нічого не підставляємо.
+  assert.deepEqual(run(null, [100, 200], [0], 0), [[100, null], [0], null]);
+  assert.deepEqual(run(5000, [null, null], [], null), [[null, null], [], null]);
+  assert.deepEqual(run(5000, [1000], [0], 0), [[1000], [0], null]);
+});
+
+test('distributeRemainder: після будь-яких правок сума сходиться або введено більше за неї', () => {
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  for (let round = 0; round < 500; round++) {
+    const n = 2 + rnd(4);
+    let amount = 1 + rnd(50000);
+    let state = { values: Array(n).fill(null), touched: [] };
+    for (let step = 0; step < 12; step++) {
+      const active = step > 0 && rnd(5) === 0 ? null : rnd(n);
+      if (active === null) amount = 1 + rnd(50000);
+      else {
+        state.values[active] = rnd(6) === 0 ? null : rnd(amount + 1);
+        state.touched = [...state.touched.filter((i) => i !== active), active];
+      }
+      const typed = active === null ? null : state.values[active];
+      state = distributeRemainder(amount, state.values, state.touched, active);
+      if (active !== null) assert.equal(state.values[active], typed);
+      const total = state.values.reduce((s, v) => s + (v ?? 0), 0);
+      assert.ok(total === amount || (total > amount && state.values[state.auto] === null));
+    }
+  }
 });
 
 test('computeBalances враховує витрати та розрахунки', () => {
