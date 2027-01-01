@@ -310,7 +310,6 @@ ul.list li.is-me {
 .checks.pick label:has(input:focus-visible) { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 .checks.pick label:not(:has(input:checked)) { color: var(--muted); }
 .shares label .person { gap: 8px; }
-.shares .spent { color: var(--muted); font-size: 14px; white-space: nowrap; margin-left: 2px; }
 /* Перемикач «Порівну / Точними сумами»: доріжка, по якій їздить кольорова плашка */
 .split-switch {
   position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -332,11 +331,28 @@ ul.list li.is-me {
 .split-switch input { position: absolute; opacity: 0; pointer-events: none; }
 .split-switch label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .split-switch::before, .split-switch label { transition: none; } }
-/* Необов'язковий коментар: згорнутий у маленьке посилання */
+/* Необов'язкова нотатка: згорнута у маленьке посилання */
 .note-wrap { margin: -2px 0 10px; }
 button.link.note-toggle { font-size: 14px; padding: 2px 0; }
 .note-field textarea { min-height: 0; resize: vertical; font: inherit; }
 .note-text { font-size: 14px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; margin: 2px 0 8px; }
+/* «Порівну / За одного / Різні суми» */
+.split-switch.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.split-switch.three::before { width: calc((100% - 8px) / 3); }
+.split-switch.three:has(label:nth-child(2) input:checked)::before { transform: translateX(100%); }
+.split-switch.three:has(label:last-child input:checked)::before { transform: translateX(200%); }
+.split-switch.three label { padding: 6px 4px; font-size: 14px; }
+/* Сума — головне поле форми */
+.amount-big .amount-field input { min-height: 60px; font-size: 26px; font-weight: 700; }
+/* Тег, фото, дата, нотатка: кнопки, що відкривають необов'язкові поля */
+.extra-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.card form > .error:empty { display: none; }
+.extra-buttons button.secondary { flex: 1 1 auto; width: auto; max-width: 100%; min-height: 40px; padding: 6px 4px; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.extra-buttons button.secondary[aria-expanded=true] { background: color-mix(in srgb, var(--text) 12%, var(--card)); }
+.extra-buttons button.secondary.filled { box-shadow: inset 0 0 0 2px var(--accent); font-weight: 600; }
+@media (max-width: 379px) { .extra-buttons button.secondary { flex-basis: 40%; } }
+.extra-panels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.extra-panels:not(:has(> :not([hidden]))) { display: none; }
 /* «Витрата / Поповнення» — угорі форми */
 .kind-switch { margin-bottom: 18px; }
 .grid-col { display: grid; gap: 16px; align-content: start; min-width: 0; }
@@ -621,22 +637,6 @@ textarea:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .report-card > .sub { margin: -8px 0 0; }
 
 /* Фото у формі витрати — згорнутий рядок, розгортається за потреби */
-.receipt:not(.open) { padding: 0; background: none; }
-.receipt-toggle {
-  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
-  padding: 12px 14px; border-radius: 14px; background: var(--card-2); color: var(--text); font-weight: 600;
-}
-.receipt.open .receipt-toggle { padding: 0 0 4px; background: none; }
-.receipt-toggle:hover:not(:disabled) { filter: none; }
-.receipt-toggle-icon { font-size: 20px; line-height: 1; }
-.receipt-toggle-text { flex: 1; display: grid; gap: 1px; min-width: 0; }
-.receipt-toggle-text .sub { font-weight: 400; font-size: 12px; }
-.receipt-count {
-  min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; display: grid; place-items: center;
-  background: var(--accent); color: #fff; font-size: 12px; font-weight: 700;
-}
-.receipt-toggle .chevron { transition: transform 0.15s ease; }
-.receipt.open .receipt-toggle .chevron { transform: rotate(90deg); color: var(--accent); }
 
 /* Список витрат: колонки «Сума» і «Ваша витрата» */
 details.expense > summary,
