@@ -868,3 +868,31 @@ test('Адмінка: видалення користувача без груп 
   assert.equal((await db.query('select count(*)::int as n from public.profiles where id = $1', [users.zoya])).rows[0].n, 0);
   assert.equal((await db.query('select count(*)::int as n from auth.users where id = $1', [users.zoya])).rows[0].n, 0);
 });
+
+test('Поповнення: валюта з курсом групи й сповіщення в Telegram обом учасникам', async () => {
+  const [{ create_group: gid }] = await as('anna', 'select public.create_group($1, $2)', ['Депозит', 'EUR']);
+  await as('anna', 'select public.add_group_member($1, $2)', [gid, 'bohdan@example.com']);
+  await as('anna', 'select public.add_group_member($1, $2)', [gid, 'vira@example.com']);
+  await as('anna', 'select public.set_group_rate(gid => $1, currency => $2, rate => $3)', [gid, 'PLN', 0.25]);
+  await db.query('delete from private.telegram_links where user_id = any($1)', [[users.anna, users.bohdan, users.vira]]);
+  await db.query('insert into private.telegram_links (user_id, chat_id) values ($1, 9001), ($2, 9002), ($3, 9003)', [users.anna, users.bohdan, users.vira]);
+  await db.exec('delete from net.sent');
+
+  const put = (amount, currency, original) => as('anna',
+    `insert into public.settlements (group_id, from_user, to_user, amount, currency, original_amount, note)
+     values ($1, $2, $3, $4, $5, $6, 'На <готель>') returning rate, currency`,
+    [gid, users.anna, users.bohdan, amount, currency, original]);
+  const [row] = await put(5000, 'PLN', 20000);
+  assert.deepEqual([Number(row.rate), row.currency], [0.25, 'PLN']);
+
+  // Повідомлення — лише тим двом, кого це стосується (Віра не отримує).
+  const sent = (await db.query("select body from net.sent order by body ->> 'chat_id'")).rows.map((r) => r.body);
+  assert.deepEqual(sent.map((b) => b.chat_id), [9001, 9002]);
+  assert.match(sent[0].text, /Ви записали поповнення[^]*50,00 EUR<\/b> <i>\(200,00 PLN\)[^]*На &lt;готель&gt;[^]*\+50,00 EUR/);
+  assert.match(sent[1].text, /Вам дали гроші[^]*Богдан[^]*−50,00 EUR/);
+
+  await rejects(put(9999, 'PLN', 20000), 'Курс валюти змінився');
+  await rejects(put(5000, 'USD', 20000), 'не задано курс');
+  const [base] = await put(300, null, null);
+  assert.deepEqual([base.rate, base.currency], [null, null]);
+});

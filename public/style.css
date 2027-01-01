@@ -65,13 +65,13 @@ h2 { font-size: 18px; font-weight: 700; letter-spacing: -0.01em; margin: 0 0 12p
   margin-bottom: 16px;
 }
 
-.grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
-@media (min-width: 800px) { .grid { grid-template-columns: 1fr 1fr; } }
+.grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 800px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-form { display: grid; gap: 12px; }
+form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
 .row { display: flex; gap: 10px; flex-wrap: wrap; }
-.row > * { flex: 1 1 140px; }
+.row > * { flex: 1 1 140px; min-width: 0; }
 
 input, select, button {
   font: inherit;
@@ -337,8 +337,14 @@ ul.list li.is-me {
 button.link.note-toggle { font-size: 14px; padding: 2px 0; }
 .note-field textarea { min-height: 0; resize: vertical; font: inherit; }
 .note-text { font-size: 14px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; margin: 2px 0 8px; }
-/* «Витрата / Борг» — угорі форми */
-.kind-switch { margin-bottom: 14px; }
+/* «Витрата / Поповнення» — угорі форми */
+.kind-switch { margin-bottom: 18px; }
+.grid-col { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.grid-col > .card { margin: 0; }
+/* «Поповнення»: як зміняться баланси після запису */
+.give-preview { padding: 12px 14px; border-radius: 10px; background: color-mix(in srgb, var(--text) 6%, var(--card)); font-size: 14px; }
+.give-preview ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.give-preview li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
 /* Позначка боргу в списку витрат */
 .expense-meta .tag.tag-debt, .tag.tag-debt { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); box-shadow: none; }
 
@@ -457,8 +463,8 @@ details.expense[open] .chevron { transform: rotate(90deg); color: var(--accent);
 .create-group { display: grid; gap: 10px; grid-template-columns: 1fr; }
 
 /* Сума + валюта в одному полі */
-.amount-field { display: flex; gap: 6px; }
-.amount-field input { flex: 1; }
+.amount-field { display: flex; gap: 6px; min-width: 0; }
+.amount-field input { flex: 1; min-width: 0; }
 .amount-field select { flex: 0 0 auto; width: 104px; padding-left: 10px; padding-right: 6px; }
 .convert-hint:empty { display: none; }
 .expense-amount { text-align: right; }

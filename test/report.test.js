@@ -17,7 +17,7 @@ const sheet = (report, name) => report.sheets.find((s) => s.name === name);
 
 test('звіт: усі витрати з частками, валютою, перекази й борги', () => {
   const report = buildReport(base);
-  assert.deepEqual(report.sheets.map((s) => s.name), ['Підсумок', 'Витрати', 'Повернення боргів', 'По тегах']);
+  assert.deepEqual(report.sheets.map((s) => s.name), ['Підсумок', 'Витрати', 'Поповнення', 'По тегах']);
 
   const rows = sheet(report, 'Витрати').blocks[0].rows;
   assert.equal(rows.length, 2);
@@ -31,7 +31,7 @@ test('звіт: усі витрати з частками, валютою, пе�
   assert.deepEqual(people.rows.map((p) => [p.name, p.paid, p.share, p.balance, p.state]),
     [['Анна', 100, 200, -50, 'він винен'], ['Богдан', 300, 200, 50, 'йому винні']]);
   assert.deepEqual(debts.rows, [{ from: 'Анна', to: 'Богдан', amount: 50 }]);
-  assert.deepEqual(sheet(report, 'Повернення боргів').blocks[0].rows, [{ date: '2026-09-05', from: 'Анна', to: 'Богдан', amount: 50 }]);
+  assert.deepEqual(sheet(report, 'Поповнення').blocks[0].rows, [{ date: '2026-09-05', from: 'Анна', to: 'Богдан', amount: 50 }]);
   assert.deepEqual(sheet(report, 'По тегах').blocks[0].rows.map((r) => [r.tag, r.total]), [['Без тегу', 300], ['Кафе', 100]]);
 });
 
