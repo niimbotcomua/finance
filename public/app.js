@@ -174,7 +174,7 @@ const ERROR_TRANSLATIONS = {
   'expenses_amount_check': 'Сума завелика: не більше 1 000 000 000 в основній валюті',
   'settlements_amount_check': 'Сума завелика: не більше 1 000 000 000',
   'expenses_currency_check': 'Сума у валюті завелика',
-  'note_check': 'Коментар задовгий: не більше 500 символів',
+  'note_check': 'Нотатка задовга: не більше 500 символів',
   'expense_shares_pkey': 'Учасника вказано двічі',
 };
 
@@ -1648,7 +1648,7 @@ async function renderGroup(groupId) {
     const defaultTo = suggestedTransfers.find((t) => t.from === currentUser.id)?.to;
     formSlot.replaceChildren(kind === 'give'
       ? giveMoneyCard(groupId, members, rates, balanceMap, defaultTo, group.expense_currency, reload, tabs)
-      : expenseFormCard(groupId, members, categories, rates, reload, editing, () => showExpenseForm(), group.expense_currency, tabs));
+      : expenseFormCard(groupId, members, categories, rates, balanceMap, reload, editing, () => showExpenseForm(), group.expense_currency, tabs));
     if (editing) {
       formSlot.scrollIntoView({ behavior: 'smooth', block: 'start' });
       formSlot.querySelector('input[name=description]').focus({ preventScroll: true });
@@ -2092,7 +2092,7 @@ function describeChange(entry, nameOf, categoryOf) {
   if (o.paid_by !== n.paid_by) changes.push(`платив(ла): ${nameOf(o.paid_by)} → ${nameOf(n.paid_by)}`);
   if (o.date !== n.date) changes.push(`дата: ${formatDate(o.date)} → ${formatDate(n.date)}`);
   if ((o.category_id ?? null) !== (n.category_id ?? null)) changes.push(`тег: ${tag(o.category_id)} → ${tag(n.category_id)}`);
-  if ((o.note ?? null) !== (n.note ?? null)) changes.push(n.note ? `коментар: «${n.note}»` : 'коментар прибрано');
+  if ((o.note ?? null) !== (n.note ?? null)) changes.push(n.note ? `нотатка: «${n.note}»` : 'нотатку прибрано');
   if (JSON.stringify(o.shares) !== JSON.stringify(n.shares)) changes.push(`витрати учасників: ${sharesText(o.shares)} → ${sharesText(n.shares)}`);
   return [`змінив(ла) «${o.description}»`, ...changes];
 }
@@ -2639,7 +2639,7 @@ const MAX_PHOTOS = 2;
  * existingUrls — посилання на вже прикріплені фото [фото 1, фото 2].
  * Повертає елемент і стан слотів: [{ url, file, removed }] — нове фото чи прибране наявне.
  */
-function receiptField(existingUrls) {
+function receiptField(existingUrls, onChange) {
   const slots = Array.from({ length: MAX_PHOTOS }, (_, i) => ({ url: existingUrls[i] ?? null, file: null, removed: false }));
   const previews = new Map();
   const hasPhoto = (slot) => Boolean(slot.file || (slot.url && !slot.removed));
@@ -2657,7 +2657,6 @@ function receiptField(existingUrls) {
         free[i].uploadedPath = null;
         free[i].removed = false;
       });
-      open = true;
       render();
     });
     document.body.append(input); // деякі браузери не відкривають вибір файлу для від'єднаного input
@@ -2674,27 +2673,9 @@ function receiptField(existingUrls) {
     return slot.url;
   }
 
-  // Блок згорнутий: відкривається натиском на рядок «📷 Фото», коли фото справді потрібні.
-  let open = false;
   function render() {
     const filled = slots.filter(hasPhoto);
-    const toggle = h('button', {
-      type: 'button', class: 'receipt-toggle', 'aria-expanded': String(open),
-      onClick: () => { open = !open; render(); },
-    },
-    h('span', { class: 'receipt-toggle-icon', 'aria-hidden': 'true' }, '📷'),
-    h('span', { class: 'receipt-toggle-text' },
-      h('span', {}, 'Фото чека чи покупки'),
-      h('span', { class: 'sub' }, filled.length > 0 ? `прикріплено: ${filled.length} з ${MAX_PHOTOS}` : `необов'язково, до ${MAX_PHOTOS}`)),
-    filled.length > 0 ? h('span', { class: 'receipt-count' }, String(filled.length)) : null,
-    h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›'));
-    box.classList.toggle('open', open);
-    if (!open) {
-      box.replaceChildren(toggle);
-      return;
-    }
     const parts = [
-      toggle,
       filled.length > 0 && photoCarousel(filled.map((slot) => ({
         src: imageOf(slot),
         onRemove: () => {
@@ -2710,6 +2691,7 @@ function receiptField(existingUrls) {
       ),
     ];
     box.replaceChildren(...parts.filter(Boolean));
+    onChange(filled.length);
   }
   render();
   return { el: box, state: slots };
@@ -2738,20 +2720,22 @@ async function saveReceipt(groupId, expenseId, slots) {
   if (oldPaths.length > 0) await supabase.storage.from('receipts').remove(oldPaths);
 }
 
-/** Форма нової витрати; якщо передано editing — редагування цієї витрати. */
-/** Необов'язковий коментар: згорнутий у посилання «Додати коментар», розгортається в невелике поле. */
-function noteField(initial = '') {
-  const input = h('textarea', { name: 'note', rows: 2, maxLength: 500, placeholder: 'Напр. «Поверне в п\'ятницю»' });
-  input.value = initial ?? '';
-  const box = h('label', { class: 'note-field', hidden: !initial }, 'Коментар', input);
-  const toggle = h('button', {
-    type: 'button', class: 'link note-toggle', hidden: Boolean(initial),
-    onClick: () => { toggle.hidden = true; box.hidden = false; input.focus(); },
-  }, '💬 Додати коментар');
-  return h('div', { class: 'note-wrap' }, toggle, box);
+/** «Баланси після запису»: changes — Map(учасник → зміна балансу); показуємо лише тих, у кого щось міняється. */
+function drawBalancePreview(box, members, balanceMap, changes) {
+  const signed = (v) => h('span', { class: `amount ${v > 0 ? 'pos' : v < 0 ? 'neg' : 'sub'}` }, v > 0 ? `+${formatMoney(v)}` : formatMoney(v));
+  const rows = members.filter((m) => changes.get(m.id)).map((m) => {
+    const before = balanceMap.get(m.id) ?? 0;
+    return h('li', {}, h('span', {}, m.name), h('span', {}, signed(before), ' → ', signed(before + changes.get(m.id))));
+  });
+  box.hidden = rows.length === 0;
+  box.replaceChildren(h('strong', {}, 'Баланси після запису'), h('ul', {}, rows));
 }
 
-function expenseFormCard(groupId, members, categories, rates, reload, editing = null, onCancel = null, defaultCurrency = null, tabs = null) {
+/**
+ * Форма нової витрати; якщо передано editing — редагування цієї витрати.
+ * Обов'язкові лише сума й назва; тег, фото, дата й нотатка — за кнопками над «Додати витрату».
+ */
+function expenseFormCard(groupId, members, categories, rates, balanceMap, reload, editing = null, onCancel = null, defaultCurrency = null, tabs = null) {
   const error = h('div', { class: 'error' });
 
   // Валюта витрати: основна або будь-яка з курсом у налаштуваннях групи.
@@ -2778,17 +2762,18 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
   const isEqual = !editing || (participantIds.length > 0 && participantIds.length === shareOf.size
     && Math.max(...baseAmounts) - Math.min(...baseAmounts) <= 1);
 
-  // Перемикач «Порівну / Точними сумами» — дві кнопки замість випадного списку.
-  const splitType = h('div', { class: 'split-switch', role: 'radiogroup', 'aria-label': 'Як ділити' },
-    [['equal', 'Порівну'], ['exact', 'Точними сумами']].map(([value, label]) =>
-      h('label', {}, h('input', { type: 'radio', name: 'splitType', value, checked: (value === 'equal') === isEqual }), label)),
+  // За кого заплатили: порівну за всіх, за одного (вся сума на ньому) чи різні суми.
+  const startMode = editing && members.length > 1 && participantIds.length === 1 ? 'one' : isEqual ? 'equal' : 'exact';
+  const splitType = h('div', { class: 'split-switch three', role: 'radiogroup', 'aria-label': 'За кого' },
+    [['equal', 'Порівну'], ['one', 'За одного'], ['exact', 'Різні суми']].map(([value, label]) =>
+      h('label', {}, h('input', { type: 'radio', name: 'splitType', value, checked: value === startMode }), label)),
   );
   const splitValue = () => splitType.querySelector('input:checked').value;
-  const equalBox = h('div', { class: 'checks', hidden: !isEqual },
+  const equalBox = h('div', { class: 'checks' },
     members.map((m) =>
       h('label', {}, h('input', {
         type: 'checkbox', name: 'participant', value: String(m.id),
-        checked: !editing || !isEqual || participantIds.includes(m.id),
+        checked: startMode !== 'equal' || !editing || participantIds.includes(m.id),
       }), avatar(m, 'xs'), memberName(m)),
     ),
   );
@@ -2812,11 +2797,11 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
   }
   const shareInputs = members.map((m) => h('input', {
     name: `share-${m.id}`, inputMode: 'decimal', placeholder: '0,00',
-    value: editing && !isEqual && shareOf.get(m.id) ? formatInput(shareOf.get(m.id)) : '',
+    value: startMode === 'exact' && shareOf.get(m.id) ? formatInput(shareOf.get(m.id)) : '',
   }));
   // Які поля заповнив користувач (від найдавнішого). Під час редагування — усі: зміну суми візьме на себе
   // останній учасник витрати, а не той, хто в ній участі не брав.
-  let touched = editing && !isEqual
+  let touched = startMode === 'exact'
     ? [...members.keys()].reverse().sort((a, b) => Boolean(shareInputs[b].value) - Boolean(shareInputs[a].value))
     : [];
   const shareHint = h('div', { class: 'sub', 'aria-live': 'polite' });
@@ -2860,70 +2845,149 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
   });
   updateConvertHint();
 
-  const exactBox = h('div', { class: 'shares', hidden: isEqual },
-    members.map((m, i) => h('label', {}, h('span', { class: 'person' }, avatar(m, 'xs'), h('span', {}, memberName(m), ' ', h('span', { class: 'spent' }, 'витратив(ла)'))), shareInputs[i])),
+  const exactBox = h('div', { class: 'shares' },
+    h('span', { class: 'field-label' }, 'Скільки на кого'),
+    members.map((m, i) => h('label', {}, h('span', { class: 'person' }, avatar(m, 'xs'), memberName(m)), shareInputs[i])),
     shareHint,
   );
-  splitType.addEventListener('change', () => {
-    equalBox.hidden = splitValue() !== 'equal';
+
+  const people = (name, selected) => h('div', { class: 'checks pick' }, members.map((m) =>
+    h('label', {}, h('input', { type: 'radio', name, value: String(m.id), checked: m.id === selected }), avatar(m, 'xs'), memberName(m))));
+  const checkedId = (box) => members.find((m) => String(m.id) === box.querySelector('input:checked')?.value)?.id;
+  let payer = editing?.paidBy ?? currentUser.id;
+  const payerBox = people('paidBy', payer);
+  const oneBox = people('onlyFor', startMode === 'one' ? participantIds[0] : members.find((m) => m.id !== payer)?.id);
+  payerBox.addEventListener('change', () => {
+    const next = checkedId(payerBox);
+    // Платник і той, за кого платили, — різні люди: якщо збіглися, міняємо їх місцями.
+    if (checkedId(oneBox) === next) {
+      const swap = [...oneBox.querySelectorAll('input')].find((input) => input.value === String(payer));
+      if (swap) swap.checked = true;
+    }
+    payer = next;
+  });
+  function updateMode() {
+    equalBox.hidden = splitValue() !== 'equal' || members.length < 3; // удвох «порівну» — це завжди обоє
+    oneBox.hidden = splitValue() !== 'one';
     exactBox.hidden = splitValue() !== 'exact';
+  }
+  splitType.addEventListener('change', () => {
+    updateMode();
     updateShares();
   });
+  updateMode();
 
   const descriptionInput = h('input', {
-    name: 'description', required: true, maxLength: 200, placeholder: 'Напр. «Продукти»', value: editing?.description ?? '',
+    name: 'description', required: true, maxLength: 200, placeholder: 'Напр. «Продукти»', value: editing?.description ?? '', autocomplete: 'off',
   });
-  const receipt = receiptField(editing?.photoUrls ?? []);
 
-  // Старі записи «Борг» (вся сума на одному, хто винен) можна редагувати; нові записують через «Поповнення».
-  const isDebt = Boolean(editing && isDebtExpense(editing));
-  const debtorField = h('div', { class: 'field', hidden: !isDebt },
-    h('span', { class: 'field-label' }, 'Хто винен'),
-    h('div', { class: 'checks pick' },
-      members.map((m) =>
-        h('label', {}, h('input', {
-          type: 'radio', name: 'debtor', value: String(m.id), checked: isDebt && m.id === editing.shares[0].userId,
-        }), avatar(m, 'xs'), memberName(m)),
-      ),
-    ),
-  );
-  const payerLabel = h('span', { class: 'field-label' }, isDebt ? 'Хто дав гроші' : 'Хто платив');
-  const splitField = h('div', { class: 'field', hidden: isDebt }, h('span', { class: 'field-label' }, 'Як ділити'), splitType);
-  const title = h('h2', {}, editing ? `Редагування: «${editing.description}»` : 'Нова витрата');
-  const submitButton = h('button', { type: 'submit' }, editing ? 'Зберегти зміни' : 'Додати витрату');
-  if (isDebt) {
-    equalBox.hidden = true;
-    exactBox.hidden = true;
+  // Необов'язкове: кнопка відкриває своє поле, а вибране видно на самій кнопці.
+  const extraPanels = h('div', { class: 'extra-panels' });
+  const extraButtons = h('div', { class: 'extra-buttons' });
+  const addExtra = (panel) => {
+    const button = h('button', {
+      type: 'button', class: 'secondary', 'aria-expanded': 'false',
+      onClick: () => {
+        panel.hidden = !panel.hidden;
+        button.setAttribute('aria-expanded', String(!panel.hidden));
+        if (!panel.hidden) panel.querySelector('select, input, textarea')?.focus();
+      },
+    });
+    panel.hidden = true;
+    extraPanels.append(panel);
+    extraButtons.append(button);
+    return (text, filled) => {
+      button.textContent = text;
+      button.title = text;
+      button.classList.toggle('filled', filled);
+    };
+  };
+  if (categories.length > 0) {
+    const select = h('select', { name: 'category' },
+      h('option', { value: '' }, 'Без тегу'),
+      categories.map((c) => h('option', { value: String(c.id), selected: c.id === editing?.categoryId }, categoryLabel(c))));
+    const show = addExtra(h('label', {}, 'Тег', select));
+    const update = () => show(select.value ? select.selectedOptions[0].textContent : '🏷 Тег', Boolean(select.value));
+    select.addEventListener('change', update);
+    update();
+  }
+  const photoPanel = h('div', {});
+  const showPhoto = addExtra(photoPanel);
+  const receipt = receiptField(editing?.photoUrls ?? [], (count) => showPhoto(count ? `📷 Фото: ${count}` : '📷 Фото', count > 0));
+  photoPanel.append(receipt.el);
+  const dateInput = h('input', { name: 'date', type: 'date', value: editing?.date ?? today() });
+  const showDate = addExtra(h('label', {}, 'Дата', dateInput));
+  const updateDate = () => {
+    const other = Boolean(dateInput.value) && dateInput.value !== today();
+    showDate(other ? `📅 ${dateInput.value.split('-').reverse().slice(0, 2).join('.')}` : '📅 Дата', other);
+  };
+  dateInput.addEventListener('change', updateDate);
+  updateDate();
+  const noteInput = h('textarea', { name: 'note', rows: 2, maxLength: 500, placeholder: 'Напр. «Поверне в п\'ятницю»' });
+  noteInput.value = editing?.note ?? '';
+  const showNote = addExtra(h('label', { class: 'note-field' }, 'Нотатка', noteInput));
+  const updateNote = () => showNote('💬 Нотатка', Boolean(noteInput.value.trim()));
+  noteInput.addEventListener('input', updateNote);
+  updateNote();
+
+  /** Хто скільки має за витрату (в основній валюті); кидає помилку, якщо форму заповнено не до кінця. */
+  function readShares(original, code, rate, amount) {
+    if (splitValue() === 'one') {
+      const person = checkedId(oneBox);
+      if (!person) throw new Error('Оберіть, за кого заплатили');
+      return [{ userId: person, amount }];
+    }
+    if (splitValue() === 'equal') {
+      const participants = members.filter((m, i) => equalBox.querySelectorAll('input')[i].checked).map((m) => m.id);
+      if (participants.length === 0) throw new Error('Оберіть хоча б одного учасника');
+      return splitEqually(amount, participants);
+    }
+    const shares = [];
+    for (const [i, m] of members.entries()) {
+      if (!shareInputs[i].value.trim()) continue;
+      const value = parseMoney(shareInputs[i].value);
+      if (value === null) throw new Error(`Некоректна сума для ${m.name}`);
+      if (value > 0) shares.push({ userId: m.id, amount: value });
+    }
+    const total = shares.reduce((sum, x) => sum + x.amount, 0);
+    if (total !== original) {
+      throw new Error(`Суми учасників (${formatMoney(total, code)}) не дорівнюють сумі витрати (${formatMoney(original, code)})`);
+    }
+    return code === baseCurrency ? shares : convertShares(shares, rate, amount);
   }
 
+  const preview = h('div', { class: 'give-preview', 'aria-live': 'polite' });
+  function updatePreview() {
+    const changes = new Map();
+    const add = (paidBy, amount, shares, sign) => {
+      changes.set(paidBy, (changes.get(paidBy) ?? 0) + sign * amount);
+      for (const x of shares) changes.set(x.userId, (changes.get(x.userId) ?? 0) - sign * x.amount);
+    };
+    try {
+      const original = parseMoney(amountInput.value);
+      if (original) {
+        const amount = convertAmount(original, rateFor(cur()));
+        add(payer, amount, readShares(original, cur(), rateFor(cur()), amount), 1);
+        if (editing) add(editing.paidBy, editing.amount, editing.shares, -1); // стара версія витрати вже в балансах
+      }
+    } catch {
+      changes.clear(); // ще не заповнено
+    }
+    drawBalancePreview(preview, members, balanceMap, changes);
+  }
+
+  const submitButton = h('button', { type: 'submit' }, editing ? 'Зберегти зміни' : 'Додати витрату');
   const form = h('form', {},
-    receipt.el,
-    h('label', {}, 'Опис', descriptionInput),
-    h('div', { class: 'row' },
-      h('label', {}, 'Сума', h('div', { class: 'amount-field' }, amountInput, currencySelect), convertHint),
-      h('label', {}, 'Дата', h('input', { name: 'date', type: 'date', value: editing?.date ?? today() })),
-    ),
-    categories.length > 0 && h('label', {}, 'Тег',
-      h('select', { name: 'category' },
-        h('option', { value: '' }, 'Без тегу'),
-        categories.map((c) => h('option', { value: String(c.id), selected: c.id === editing?.categoryId }, categoryLabel(c))),
-      ),
-    ),
-    h('div', { class: 'field' },
-      payerLabel,
-      h('div', { class: 'checks pick' },
-        members.map((m) =>
-          h('label', {}, h('input', {
-            type: 'radio', name: 'paidBy', value: String(m.id), checked: m.id === (editing?.paidBy ?? currentUser.id),
-          }), avatar(m, 'xs'), memberName(m)),
-        ),
-      ),
-    ),
-    debtorField,
-    splitField,
+    h('label', { class: 'amount-big' }, 'Сума', h('div', { class: 'amount-field' }, amountInput, currencySelect), convertHint),
+    h('label', {}, 'За що', descriptionInput),
+    h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Хто платив'), payerBox),
+    members.length > 1 && h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'За кого'), splitType),
     equalBox,
+    oneBox,
     exactBox,
-    noteField(editing?.note),
+    preview,
+    extraButtons,
+    extraPanels,
     error,
     editing
       ? h('div', { class: 'row' },
@@ -2933,6 +2997,9 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
       : submitButton,
   );
   if (editing) updateShares();
+  form.addEventListener('input', updatePreview);
+  form.addEventListener('change', updatePreview);
+  updatePreview();
 
   form.addEventListener('submit', submitHandler(form, error, async (data) => {
     const original = parseMoney(data.get('amount'));
@@ -2941,36 +3008,12 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
     const rate = rateFor(code);
     const amount = convertAmount(original, rate); // в основній валюті
 
-    let shares;
-    if (isDebt) {
-      const debtor = String(data.get('debtor') ?? '');
-      if (!debtor) throw new Error('Оберіть, хто винен');
-      if (debtor === String(data.get('paidBy'))) throw new Error('Той, хто дав гроші, і той, хто винен, мають бути різними людьми');
-      shares = [{ userId: debtor, amount }];
-    } else if (data.get('splitType') === 'equal') {
-      const participants = data.getAll('participant').map(String);
-      if (participants.length === 0) throw new Error('Оберіть хоча б одного учасника');
-      shares = splitEqually(amount, participants);
-    } else {
-      shares = [];
-      for (const m of members) {
-        const raw = String(data.get(`share-${m.id}`) ?? '').trim();
-        if (!raw) continue;
-        const value = parseMoney(raw);
-        if (value === null) throw new Error(`Некоректна витрата для ${m.name}`);
-        shares.push({ userId: m.id, amount: value });
-      }
-      const total = shares.reduce((s, x) => s + x.amount, 0);
-      if (total !== original) {
-        throw new Error(`Сума витрат учасників (${formatMoney(total, code)}) не дорівнює сумі витрати (${formatMoney(original, code)})`);
-      }
-      if (code !== baseCurrency) shares = convertShares(shares, rate, amount);
-    }
+    const shares = readShares(original, code, rate, amount);
 
     const fields = {
       description: String(data.get('description')).trim(),
       amount,
-      paid_by: String(data.get('paidBy')),
+      paid_by: payer,
       shares: shares.map((s) => ({ user_id: s.userId, amount: s.amount })),
       expense_date: data.get('date') || today(),
       category_id: data.get('category') ? Number(data.get('category')) : null,
@@ -3003,7 +3046,8 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
     reload();
   }));
 
-  return h('div', { class: editing ? 'card editing' : 'card' }, tabs, title, form);
+  return h('div', { class: editing ? 'card editing' : 'card' }, tabs,
+    editing && h('h2', {}, `Редагування: «${editing.description}»`), form);
 }
 
 /** Вкладки форми: «Витрата» або «Поповнення». */
@@ -3048,14 +3092,7 @@ function giveMoneyCard(groupId, members, rates, balanceMap, defaultTo, defaultCu
     const amount = original ? convertAmount(original, rate) : 0;
     convertHint.hidden = code === baseCurrency;
     convertHint.textContent = `${amount ? `≈ ${formatMoney(amount)} · ` : ''}1 ${currencySymbol(code)} = ${formatRate(rate)} ${currencySymbol(baseCurrency)}`;
-    preview.hidden = !amount;
-    if (!amount) return;
-    const signed = (v) => h('span', { class: `amount ${v > 0 ? 'pos' : v < 0 ? 'neg' : 'sub'}` }, v > 0 ? `+${formatMoney(v)}` : formatMoney(v));
-    const line = (id, change) => {
-      const before = balanceMap.get(id) ?? 0;
-      return h('li', {}, h('span', {}, members.find((m) => m.id === id).name), h('span', {}, signed(before), ' → ', signed(before + change)));
-    };
-    preview.replaceChildren(h('strong', {}, 'Баланси після запису'), h('ul', {}, line(from, amount), line(to, -amount)));
+    drawBalancePreview(preview, members, balanceMap, amount ? new Map([[from, amount], [to, -amount]]) : new Map());
   }
   fromBox.addEventListener('change', (e) => {
     const previous = from;
@@ -3073,15 +3110,15 @@ function giveMoneyCard(groupId, members, rates, balanceMap, defaultTo, defaultCu
   drawTo();
   update();
 
-  // Дата й коментар потрібні рідко — сховані за посиланням.
+  // Дата й нотатка потрібні рідко — сховані за посиланням.
   const extra = h('div', { hidden: true },
     h('label', {}, 'Дата', h('input', { name: 'date', type: 'date', value: today() })),
-    h('label', { class: 'note-field' }, 'Коментар', h('textarea', { name: 'note', rows: 2, maxLength: 500, placeholder: 'Напр. «На готель»' })),
+    h('label', { class: 'note-field' }, 'Нотатка', h('textarea', { name: 'note', rows: 2, maxLength: 500, placeholder: 'Напр. «На готель»' })),
   );
   const extraToggle = h('button', {
     type: 'button', class: 'link note-toggle',
     onClick: () => { extraToggle.hidden = true; extra.hidden = false; },
-  }, '💬 Додати коментар або іншу дату');
+  }, '💬 Додати нотатку або іншу дату');
 
   const form = h('form', {},
     h('label', {}, 'Сума', h('div', { class: 'amount-field' }, amountInput, currencySelect), convertHint),
@@ -3126,8 +3163,11 @@ function personPill(profile, amount = null) {
 /** Сума без знака валюти («1 000,50») — для колонок, де валюта вказана в заголовку. */
 const formatPlain = (kopecks) => (kopecks / 100).toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-/** Борг: один заплатив (позичив) повністю за одного іншого учасника — той йому винен. */
-const isDebtExpense = (e) => e.shares.length === 1 && e.shares[0].userId !== e.paidBy;
+/** «За одного»: уся сума — на одному учаснику, а платив інший. Повертає цього учасника або null. */
+const onlyForOf = (e) => {
+  const people = e.shares.filter((s) => s.amount > 0);
+  return people.length === 1 && people[0].userId !== e.paidBy ? people[0].userId : null;
+};
 
 /** Частка поточного користувача у витраті (у копійках основної валюти); 0 — не бере участі. */
 const myShareOf = (e) => e.shares.find((s) => s.userId === currentUser.id)?.amount ?? 0;
@@ -3168,15 +3208,16 @@ function expensesCard(groupId, allExpenses, profileOf, reload, onEdit, members =
   const f = groupUi.expenseFilter;
   const expenseItem = (e) => {
     // Рівний поділ: частки відрізняються щонайбільше на копійку (залишок від ділення).
-    const amounts = e.shares.map((s) => s.amount);
+    const shares = e.shares.filter((s) => s.amount > 0);
+    const amounts = shares.map((s) => s.amount);
     const isEqual = amounts.length > 0 && Math.max(...amounts) - Math.min(...amounts) <= 1;
-    const debt = isDebtExpense(e);
+    const onlyFor = onlyForOf(e);
     const details = h('details', { class: 'expense', open: groupUi.openExpenses.has(e.id) },
       h('summary', {},
         h('div', { class: 'expense-main' },
           h('div', { class: 'expense-title' }, e.description),
           h('div', { class: 'sub' }, formatDate(e.date),
-            debt ? ` · ${profileOf(e.shares[0].userId).name} винен(на) → ${profileOf(e.paidBy).name}` : null),
+            onlyFor ? ` · ${profileOf(e.paidBy).name} за ${profileOf(onlyFor).name}` : null),
         ),
         // Колонка «Сума» — в основній валюті (знак у заголовку); для іншої валюти під нею — сума у валюті.
         h('div', { class: 'expense-amount' },
@@ -3186,8 +3227,8 @@ function expensesCard(groupId, allExpenses, profileOf, reload, onEdit, members =
         myShareCell(e),
         h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›'),
         // Теги — окремим рядком на всю ширину, щоб довгі назви вміщались повністю.
-        (debt || e.note || e.category || e.photoUrls.some(Boolean) || e.views.length) ? h('div', { class: 'expense-meta' },
-          debt ? h('span', { class: 'tag tag-debt' }, '🤝 Борг') : null,
+        (onlyFor || e.note || e.category || e.photoUrls.some(Boolean) || e.views.length) ? h('div', { class: 'expense-meta' },
+          onlyFor ? h('span', { class: 'tag tag-debt' }, '👤 За одного') : null,
           e.note ? h('span', { class: 'tag tag-note', title: e.note }, '💬') : null,
           e.category ? h('span', { class: 'tag' }, categoryLabel(e.category)) : null,
           e.photoUrls.some(Boolean) ? h('span', { class: 'tag tag-photo', title: 'Є фото' }, `📷 ${e.photoUrls.filter(Boolean).length}`) : null,
@@ -3197,12 +3238,12 @@ function expensesCard(groupId, allExpenses, profileOf, reload, onEdit, members =
         e.photoUrls.some(Boolean) && photoCarousel(e.photoUrls.filter(Boolean).map((src) => ({ src }))),
         e.note ? h('div', { class: 'note-text' }, `💬 ${e.note}`) : null,
         h('div', { class: 'field' },
-          h('span', { class: 'field-label' }, debt ? 'Хто дав гроші' : 'Хто платив'),
+          h('span', { class: 'field-label' }, 'Хто платив'),
           h('div', { class: 'pills' }, personPill(profileOf(e.paidBy))),
         ),
         h('div', { class: 'field' },
-          h('span', { class: 'field-label' }, debt ? 'Хто винен' : isEqual ? 'Ділили порівну' : 'Ділили точними сумами'),
-          h('div', { class: 'pills' }, e.shares.map((s) => personPill(profileOf(s.userId), s.amount))),
+          h('span', { class: 'field-label' }, shares.length === 1 ? 'За кого' : isEqual ? 'Порівну' : 'Різні суми'),
+          h('div', { class: 'pills' }, shares.map((s) => personPill(profileOf(s.userId), s.amount))),
         ),
         e.currency ? h('div', { class: 'sub' },
           `${currencyLabel(e.currency)} → ${currencyLabel(baseCurrency)}: 1 ${currencySymbol(e.currency)} = ${formatRate(e.rate)} ${currencySymbol(baseCurrency)}`) : null,
