@@ -1,7 +1,7 @@
 // Клієнтська частина: невеликий SPA без фреймворків; дані зберігаються в Supabase.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { computeBalances, convertAmount, convertShares, remainderShare, simplifyDebts, splitEqually } from './balances.js';
+import { computeBalances, convertAmount, convertShares, distributeRemainder, simplifyDebts, splitEqually } from './balances.js';
 import { filterByPeriod, summarize } from './analytics.js';
 import { REPORT_PERIODS, buildPdfDoc, buildReport, writeWorkbook } from './report.js';
 import { FILTER_PERIODS, GROUP_BALANCE_FILTERS, filterExpenses, filterGroups, isFiltered } from './filters.js';
@@ -124,7 +124,7 @@ const today = () => {
 /** "12,50" → 1250 копійок; null, якщо некоректно. */
 function parseMoney(value) {
   const normalized = String(value).trim().replace(/\s/g, '').replace(',', '.');
-  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
+  if (!/^\d+(\.\d{0,2})?$/.test(normalized)) return null; // «12,» — копійки ще не дописали
   const [whole, frac = ''] = normalized.split('.');
   return Number(whole) * 100 + Number(frac.padEnd(2, '0'));
 }
@@ -2793,7 +2793,7 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
     ),
   );
 
-  // Точні суми: залишок автоматично підставляється в останнє поле, яке користувач не заповнював сам.
+  // Точні суми: залишок автоматично підставляється в інше поле (правила — distributeRemainder).
   const amountInput = h('input', {
     name: 'amount', required: true, inputMode: 'decimal', placeholder: '0,00',
     value: editing ? formatInput(editing.originalAmount ?? editing.amount) : '',
@@ -2814,34 +2814,42 @@ function expenseFormCard(groupId, members, categories, rates, reload, editing = 
     name: `share-${m.id}`, inputMode: 'decimal', placeholder: '0,00',
     value: editing && !isEqual && shareOf.get(m.id) ? formatInput(shareOf.get(m.id)) : '',
   }));
-  // Частки витрати, що редагується, вважаємо введеними вручну.
-  const manual = new Set(shareInputs.flatMap((input, i) => (input.value ? [i] : [])));
-  const shareHint = h('div', { class: 'sub' });
-  function updateShares() {
+  // Які поля заповнив користувач (від найдавнішого). Під час редагування — усі: зміну суми візьме на себе
+  // останній учасник витрати, а не той, хто в ній участі не брав.
+  let touched = editing && !isEqual
+    ? [...members.keys()].reverse().sort((a, b) => Boolean(shareInputs[b].value) - Boolean(shareInputs[a].value))
+    : [];
+  const shareHint = h('div', { class: 'sub', 'aria-live': 'polite' });
+  /** active — номер поля, у якому зараз пишуть (null — змінилося щось інше). */
+  function updateShares(active = null) {
     const amount = parseMoney(amountInput.value);
-    const entries = shareInputs.map((input, i) => ({ manual: manual.has(i), value: parseMoney(input.value) }));
-    shareInputs.forEach((input, i) => {
-      if (manual.has(i)) return;
-      input.value = '';
-      input.classList.remove('auto');
-    });
-    const auto = remainderShare(amount, entries);
-    if (auto && auto.value !== null) {
-      shareInputs[auto.index].value = formatInput(auto.value);
-      shareInputs[auto.index].classList.add('auto');
+    const invalid = shareInputs.some((input) => input.value.trim() && parseMoney(input.value) === null);
+    if (!invalid) {
+      const result = distributeRemainder(amount, shareInputs.map((input) => parseMoney(input.value)), touched, active);
+      touched = result.touched;
+      shareInputs.forEach((input, i) => {
+        if (!touched.includes(i)) input.value = result.values[i] === null ? '' : formatInput(result.values[i]);
+        input.classList.toggle('auto', i === result.auto && result.values[i] !== null);
+      });
     }
     const rest = amount === null ? null : amount - shareInputs.reduce((sum, input) => sum + (parseMoney(input.value) ?? 0), 0);
-    shareHint.className = rest === null || rest === 0 ? 'sub' : 'sub neg';
-    shareHint.textContent = rest === null ? 'Спершу вкажіть суму витрати'
+    const empty = shareInputs.every((input) => !input.value.trim());
+    shareHint.className = !invalid && (rest === null || rest === 0 || empty) ? 'sub' : 'sub neg';
+    shareHint.textContent = invalid ? 'Перевірте суми учасників: напр. 150 або 99,90'
+      : rest === null ? 'Спершу вкажіть суму витрати'
+      : empty ? 'Впишіть суму одного учасника — залишок підставиться сам'
       : rest === 0 ? '✓ Усю суму розподілено'
       : rest > 0 ? `Залишилось розподілити: ${formatMoney(rest, cur())}`
       : `Витрати учасників більші за суму на ${formatMoney(-rest, cur())}`;
   }
-  shareInputs.forEach((input, i) => input.addEventListener('input', () => {
-    if (input.value.trim()) manual.add(i);
-    else manual.delete(i);
-    updateShares();
-  }));
+  shareInputs.forEach((input, i) => {
+    input.addEventListener('input', () => {
+      touched = [...touched.filter((x) => x !== i), i];
+      input.classList.remove('auto');
+      updateShares(i);
+    });
+    input.addEventListener('focus', () => input.select()); // нова сума одразу замінює стару
+  });
   amountInput.addEventListener('input', () => {
     updateShares();
     updateConvertHint();
